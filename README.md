@@ -6,10 +6,9 @@
 
 **Turn a monthly sales export into an e-Faktur CSV that's ready to upload.**
 
-No Microsoft Excel required, with output that matches the desktop app byte for byte.
+No Microsoft Excel required, with output that matches Excel byte for byte.
 
 [![Web app](https://img.shields.io/badge/web-vat.stanleyowen.com-0F6B5E?style=flat-square)](https://vat.stanleyowen.com)
-[![Desktop release](https://img.shields.io/github/v/release/stanleyowen/vat?label=desktop&style=flat-square&color=0F6B5E)](https://github.com/stanleyowen/vat/releases/latest)
 [![License](https://img.shields.io/github/license/stanleyowen/vat?style=flat-square&color=64748b)](LICENSE.txt)
 
 </div>
@@ -39,7 +38,7 @@ flowchart LR
     D --> E[e-Faktur CSV]
 ```
 
-The desktop app needed Excel to recalculate the template. The web version replaces that step with its own formula engine (`server/src/engine/`). It's a pure function that implements exactly the functions the templates use and reproduces the Excel behaviour that affects the numbers:
+VAT started as an Electron desktop app that needed Excel to recalculate the template. The web app replaced it, and does that step with its own formula engine (`server/src/engine/`). It's a pure function that implements exactly the functions the templates use and reproduces the Excel behaviour that affects the numbers:
 
 | Behaviour | What the engine does |
 |---|---|
@@ -72,7 +71,6 @@ flowchart LR
 web/        Vite + React + Tailwind front end, plus the Netlify edge proxy
 server/     Node + Fastify API, the conversion engine and its tests
 deploy/     Cloudflare Access setup and the server auto-deploy script
-src/, public/   Legacy Electron desktop app ("Output VAT")
 ```
 
 ## Development
@@ -95,15 +93,6 @@ docker build --target test .   # run the tests inside Linux
 ```
 
 Deployment, secrets and day-to-day operations are covered in **[DEPLOY.md](DEPLOY.md)**. Pushing to `main` deploys both halves: Netlify builds the front end, and the server pulls, tests and redeploys the API every night.
-
-## Desktop app (legacy)
-
-The original **Output VAT** is an Electron app that fills the template, has a local copy of Excel recalculate it through a user-supplied script, and writes the CSV. It is still available from [Releases](https://github.com/stanleyowen/vat/releases) for Windows, macOS and Linux, but new work happens in the web version.
-
-```bash
-yarn install
-yarn dev    # CRA dev server + Electron
-```
 
 ## License
 
