@@ -1,6 +1,6 @@
 const path = require("path");
-const Store = require("electron-store");
-const isDev = require("electron-is-dev");
+const Store = require("electron-store").default;
+const isDev = require("electron-is-dev").default;
 const { autoUpdater } = require("electron-updater");
 const {
   app,
