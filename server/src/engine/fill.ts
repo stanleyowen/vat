@@ -1,5 +1,5 @@
 /**
- * Port of `parseExcelTemplate` from the desktop app (src/components/home.components.tsx),
+ * Port of `parseExcelTemplate` from the desktop app (src/components/home.components.tsx at tag v1.3.0),
  * minus the file-system and Excel-automation parts. The logic, including its
  * quirks (loose equality, invoice counting, fixed column map), is kept 1:1 so the
  * filled workbook is identical to what the desktop app handed to Excel.
