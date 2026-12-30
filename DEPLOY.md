@@ -43,7 +43,9 @@ Both halves deploy themselves from `main`:
 - **Web:** Netlify is linked to the GitHub repo and builds `web/` on every push to `main`.
   Pull requests from forks need approval before they build, and the secrets are production-only.
 - **API:** the server pulls. Cron runs `~/server/autodeploy/server-autodeploy.sh`
-  (a copy of `deploy/server-autodeploy.sh`) once a day at 03:30 server time, after the 03:00 borg backup.
+  (a copy of `deploy/server-autodeploy.sh`) with `--watch` every minute. It asks GitHub whether a branch
+  moved and deploys only those apps, so a merge starts deploying within about a minute. A full run at
+  03:30 server time, after the 03:00 borg backup, is the safety net.
   The same job deploys every GitHub-backed Docker app on the server. They are listed in
   `~/server/autodeploy/apps.conf`; `deploy/autodeploy-apps.conf.example` documents the format.
   For each app whose deployable paths changed on its branch:
@@ -56,16 +58,33 @@ Both halves deploy themselves from `main`:
   One app failing never stops the others. `.env*` and `data/` are never touched.
   Third-party images (immich, nextcloud and their databases) are not auto-updated.
 
+  A failed deploy sends one message to Discord and one email if `~/server/autodeploy/alerts.env` exists
+  (mode 600, never in git). It names the files that hold the credentials instead of copying them:
+
+  ```bash
+  DISCORD_URL_FILE=~/path/to/file-with-webhook-url
+  SMTP_ENV_FILE=~/path/to/.env          # SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM_EMAIL
+  MAIL_TO=you@example.com
+  ```
+
 ```bash
 ssh $SERVER '~/server/autodeploy/server-autodeploy.sh --status'       # every app: deployed commit, last result, containers
-ssh $SERVER 'tail -30 ~/server/autodeploy/autodeploy.log'              # full log of the nightly runs
+ssh $SERVER 'tail -30 ~/server/autodeploy/autodeploy.log'              # full log of every run
 ssh $SERVER 'cat ~/server/autodeploy/history.log'                      # only real events: updates and failures
-ssh $SERVER '~/server/autodeploy/server-autodeploy.sh output-vat'      # deploy one app now instead of waiting for 03:30
+ssh $SERVER '~/server/autodeploy/server-autodeploy.sh output-vat'      # deploy one app now
+ssh $SERVER '~/server/autodeploy/server-autodeploy.sh --test-alert'    # send a test message to Discord and email
+```
+
+The server's crontab (`crontab -e`). Comment out the `--watch` line to go back to nightly deploys only:
+
+```cron
+30 3 * * * $HOME/server/autodeploy/server-autodeploy.sh >> $HOME/server/autodeploy/autodeploy.log 2>&1
+* * * * * $HOME/server/autodeploy/server-autodeploy.sh --watch >> $HOME/server/autodeploy/autodeploy.log 2>&1
 ```
 
 The cron copy of the script refreshes itself whenever a deployed `main` commit changes
 `deploy/server-autodeploy.sh`. A commit merged to any of these apps' default branches runs on the server
-within a day, so keep every one of those branches protected.
+within about a minute, so keep every one of those branches protected.
 
 Manual fallback (e.g. to test a branch on the server):
 
