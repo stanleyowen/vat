@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Nightly pull-based auto-deploy for every GitHub-backed Docker app on the home server.
-# GitHub can't reach the server, but the server can reach GitHub, so cron runs this once a day.
+# Pull-based auto-deploy for every GitHub-backed Docker app on the home server.
+# GitHub can't reach the server, but the server can reach GitHub, so cron asks it every minute whether a
+# branch moved (--watch) and runs a full pass once a night as a safety net.
 #
 # The apps are listed in $AUTODEPLOY_CONF (default ~/server/autodeploy/apps.conf), one per line
 # (format: deploy/autodeploy-apps.conf.example). For each app whose watched paths changed on its branch:
@@ -13,14 +14,22 @@
 #
 # Usage: server-autodeploy.sh              deploy every app that changed
 #        server-autodeploy.sh <app>...     only these apps
+#        server-autodeploy.sh --watch      deploy only apps with a new commit; silent when there is none
 #        server-autodeploy.sh --status     what is deployed now and what the last run did
+#        server-autodeploy.sh --test-alert send a test message to every alert channel
+#
+# Failures are sent to Discord and email when $ROOT/alerts.env exists (keep it mode 600). Its settings:
+#   DISCORD_URL_FILE=  file holding a Discord webhook URL
+#   SMTP_ENV_FILE=     .env file with SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and SMTP_FROM_EMAIL
+#   MAIL_TO=           who gets the email
 set -uo pipefail
 # 022, not 077: files extracted from git must stay readable by the non-root users inside the images.
 umask 022
 
 ROOT="${AUTODEPLOY_ROOT:-$HOME/server/autodeploy}"
 CONF="${AUTODEPLOY_CONF:-$ROOT/apps.conf}"
-STATE="$ROOT/state"   # <app>.deployed  <app>.failed  <app>.result
+ALERTS="$ROOT/alerts.env"
+STATE="$ROOT/state"   # <app>.deployed  <app>.failed  <app>.result  <app>.tried  <app>.alerted
 SRCS="$ROOT/src"      # bare clones for mode=sync apps
 HISTORY="$ROOT/history.log"
 mkdir -p "$STATE" "$SRCS"; chmod 700 "$ROOT"
@@ -29,6 +38,77 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 note() { # app result  -> state file + history (history only for real events)
   printf '%s %s\n' "$(date '+%F %H:%M')" "$2" > "$STATE/$1.result"
   case "$2" in "up to date"*|"no deployable changes"*) ;; *) printf '%s %-14s %s\n' "$(date '+%F %T')" "$1" "$2" >> "$HISTORY" ;; esac
+  case "$2" in
+    *"failed earlier"*) ;;   # still the same failure
+    FAILED*) alert "$1" "$2" || true ;;
+    *) rm -f "$STATE/$1.alerted" ;;
+  esac
+}
+
+# ---- alerts ----------------------------------------------------------------------------------------
+alert() { # app result  -> one message per distinct failure, until the app is fine again
+  local msg="$2" mark="$STATE/$1.alerted"
+  [ -r "$ALERTS" ] || return 0
+  # Build output can contain private values, so it stays in the log on the server.
+  if [[ "$msg" == *"compose up failed: "* ]]; then msg="${msg%%compose up failed: *}compose up failed — ${msg##* — }"; fi
+  [ "$msg" != "$(cat "$mark" 2>/dev/null)" ] || return 0
+  if send_alert "Auto-deploy failed: $1" "$1: $msg"$'\n'"Details are in $ROOT/autodeploy.log on the server."; then
+    printf '%s\n' "$msg" > "$mark"
+  fi
+}
+
+send_alert() { # title body  -> 0 if at least one channel took it; never prints addresses or secrets
+  timeout 60 python3 -I - "$ALERTS" "$1" "$2" <<'PY'
+import json, os, re, smtplib, ssl, sys, time, urllib.request
+from email.message import EmailMessage
+
+def read_env(path):
+    out = {}
+    with open(os.path.expanduser(path), encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"\s*(?:export\s+)?(\w+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^#\r\n]*))", line)
+            if m:
+                out[m[1]] = next((g for g in m.groups()[1:] if g is not None), "").strip()
+    return out
+
+def discord(conf, title, body):
+    with open(os.path.expanduser(conf["DISCORD_URL_FILE"]), encoding="utf-8") as f:
+        url = f.read().strip()
+    data = json.dumps({"content": f"**{title}**\n{body}"[:1900], "allowed_mentions": {"parse": []}}).encode()
+    # Discord refuses Python's default User-Agent.
+    req = urllib.request.Request(url, data, {"Content-Type": "application/json", "User-Agent": "server-autodeploy/1.0"})
+    urllib.request.urlopen(req, timeout=15).close()
+
+def email(conf, title, body):
+    smtp = read_env(conf["SMTP_ENV_FILE"])
+    msg = EmailMessage()
+    msg["Subject"], msg["From"], msg["To"] = title, smtp["SMTP_FROM_EMAIL"], conf["MAIL_TO"]
+    msg.set_content(body)
+    port, tls = int(smtp.get("SMTP_PORT") or 587), ssl.create_default_context()
+    if port == 465:
+        server = smtplib.SMTP_SSL(smtp["SMTP_HOST"], port, timeout=15, context=tls)
+    else:
+        server = smtplib.SMTP(smtp["SMTP_HOST"], port, timeout=15)
+    with server:
+        if port != 465:
+            server.starttls(context=tls)
+        server.login(smtp["SMTP_USER"], smtp["SMTP_PASS"])
+        server.send_message(msg)
+
+path, title, body = sys.argv[1:]
+conf, sent = read_env(path), 0
+for name, key, send in (("discord", "DISCORD_URL_FILE", discord), ("email", "MAIL_TO", email)):
+    if not conf.get(key):
+        continue
+    try:
+        send(conf, title, body)
+        sent += 1
+        result = "sent"
+    except Exception as e:   # the text of an error can hold the webhook URL or an address
+        result = f"FAILED ({type(e).__name__} {getattr(e, 'code', getattr(e, 'smtp_code', ''))}".rstrip() + ")"
+    print(time.strftime("%F %T"), f"alert by {name}: {result}", flush=True)
+sys.exit(0 if sent else 1)
+PY
 }
 
 # ---- config ----------------------------------------------------------------------------------------
@@ -227,6 +307,29 @@ self_update() {
   else rm -f "$new"; log "autodeploy script at $A_name@${ref:0:7} is unreadable or invalid — keeping the current copy"; fi
 }
 
+# ---- watch -----------------------------------------------------------------------------------------
+# Prints "<app> <commit>" when the app's branch is at a commit that was neither deployed nor failed. A run
+# that recorded neither (GitHub went away midway, wrong branch checked out) is retried after an hour.
+# An unreachable GitHub counts as "nothing new": the next minute asks again, the nightly run reports it.
+new_commit() {
+  local from=("$A_repo") sha
+  if [ "$A_mode" = inplace ]; then from=(origin); fi
+  sha="$(cd "$A_dir" 2>/dev/null && GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote "${from[@]}" "refs/heads/$A_branch" 2>/dev/null | cut -f1)"
+  [ -n "$sha" ] || return 0
+  [ "$sha" != "$(cat "$STATE/$A_name.deployed" 2>/dev/null)" ] || return 0
+  [ "$sha" != "$(cat "$STATE/$A_name.failed" 2>/dev/null)" ] || return 0
+  if [ "$sha" = "$(cat "$STATE/$A_name.tried" 2>/dev/null)" ] \
+     && [ -n "$(find "$STATE/$A_name.tried" -mmin -60)" ]; then return 0; fi
+  echo "$A_name $sha"
+}
+new_commits() { # all apps at once
+  local line
+  while IFS= read -r line <&3; do
+    ( parse "$line" >/dev/null && new_commit ) </dev/null &
+  done 3< <(apps)
+  wait
+}
+
 status() {
   local line
   printf '%-14s %-8s %-9s %-s\n' APP MODE DEPLOYED "LAST RUN"
@@ -242,9 +345,26 @@ status() {
 # ---- main ------------------------------------------------------------------------------------------
 [ -r "$CONF" ] || { echo "no app list at $CONF"; exit 1; }
 [ "${1:-}" = --status ] && { status; exit 0; }
+if [ "${1:-}" = --test-alert ]; then
+  [ -r "$ALERTS" ] || { echo "no alert settings at $ALERTS"; exit 1; }
+  send_alert "Auto-deploy test" "This is a test. Failed deploys on the home server will be reported here."; exit
+fi
+
+found=()
+if [ "${1:-}" = --watch ]; then
+  # Its own lock, so asking GitHub every minute never makes a manual run skip.
+  exec 8>"$ROOT/.watch.lock"; flock -n 8 || exit 0
+  mapfile -t found < <(new_commits)
+  [ "${#found[@]}" -gt 0 ] || exit 0
+  set -- "${found[@]%% *}"
+fi
 
 exec 9>"$ROOT/.lock"
-flock -n 9 || { log "another autodeploy run is active — skipping"; exit 0; }
+if ! flock -n 9; then
+  [ "${#found[@]}" -gt 0 ] || log "another autodeploy run is active — skipping"   # --watch asks again in a minute
+  exit 0
+fi
+for f in "${found[@]}"; do echo "${f#* }" > "$STATE/${f%% *}.tried"; done
 
 rc=0 summary=()
 while IFS= read -r line <&3; do
