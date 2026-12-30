@@ -42,30 +42,23 @@ Both halves deploy themselves from `main`:
 
 - **Web:** Netlify is linked to the GitHub repo and builds `web/` on every push to `main`.
   Pull requests from forks need approval before they build, and the secrets are production-only.
-- **API:** the server pulls. Cron runs `~/server/autodeploy/server-autodeploy.sh`
-  (a copy of `deploy/server-autodeploy.sh`) once a day at 03:30 server time, after the 03:00 borg backup.
-  The same job deploys every GitHub-backed Docker app on the server. They are listed in
-  `~/server/autodeploy/apps.conf`; `deploy/autodeploy-apps.conf.example` documents the format.
-  For each app whose deployable paths changed on its branch:
-  1. If the app has a test command (output-vat: `npm test`), it builds the Dockerfile's `test` stage
-     and runs it with no network. If the tests fail, the running version stays live.
+- **API:** the server pulls. It checks GitHub every minute, so a merge starts deploying within about a minute.
+  1. It builds the Dockerfile's `test` stage and runs `npm test` with no network. If the tests fail, the
+     running version stays live.
   2. It keeps the current images as `:previous`, updates the code and runs `docker compose up -d --build`.
-  3. It waits until every container in the project is healthy. If one isn't, it restores the old files,
-     rebuilds them and records the commit as failed. A failed commit is retried only once a newer commit lands.
+  3. It waits until every container is healthy. If one isn't, it restores the old version. A failed commit is
+     retried only once a newer commit lands.
 
-  One app failing never stops the others. `.env*` and `data/` are never touched.
-  Third-party images (immich, nextcloud and their databases) are not auto-updated.
+  `.env*` and `data/` are never touched. The script that does this serves every app on the server, so it lives
+  in the private `home-server` repo.
 
 ```bash
-ssh $SERVER '~/server/autodeploy/server-autodeploy.sh --status'       # every app: deployed commit, last result, containers
-ssh $SERVER 'tail -30 ~/server/autodeploy/autodeploy.log'              # full log of the nightly runs
-ssh $SERVER 'cat ~/server/autodeploy/history.log'                      # only real events: updates and failures
-ssh $SERVER '~/server/autodeploy/server-autodeploy.sh output-vat'      # deploy one app now instead of waiting for 03:30
+ssh $SERVER '~/server/autodeploy/server-autodeploy.sh --status'       # deployed commit, last result, containers
+ssh $SERVER 'tail -30 ~/server/autodeploy/autodeploy.log'              # full log
+ssh $SERVER '~/server/autodeploy/server-autodeploy.sh output-vat'      # deploy now
 ```
 
-The cron copy of the script refreshes itself whenever a deployed `main` commit changes
-`deploy/server-autodeploy.sh`. A commit merged to any of these apps' default branches runs on the server
-within a day, so keep every one of those branches protected.
+A commit merged to `main` runs on the server within about a minute, so keep the branch protected.
 
 Manual fallback (e.g. to test a branch on the server):
 
